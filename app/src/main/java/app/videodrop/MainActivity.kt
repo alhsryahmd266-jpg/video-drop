@@ -1,284 +1,290 @@
 package app.videodrop
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.text.InputType
 import android.view.Gravity
 import android.view.View
-import android.widget.Button
-import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.ProgressBar
-import android.widget.ScrollView
-import android.widget.TextView
-import android.widget.Toast
+import android.view.WindowManager
+import android.widget.*
+import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
+import java.io.File
 import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
-import java.util.concurrent.Executors
 
-/**
- * Video Drop: يظهر في قائمة "مشاركة" لأي فيديو على الهاتف. يرفع الفيديو كـ GitHub Release Asset
- * على المستودع المحدد في الإعدادات، ويرجّع رابط تنزيل مباشر تقدر تبعته في أي محادثة.
- *
- * التوكن ومسار المستودع بيتحفظوا في SharedPreferences الخاصة بالتطبيق (MODE_PRIVATE) على الهاتف بس،
- * مش جوه الكود ولا بيترفعوا لأي مكان غير GitHub نفسها وقت الرفع.
- */
 class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("video_drop", Context.MODE_PRIVATE) }
-    private val bg = Executors.newSingleThreadExecutor()
 
-    private lateinit var tokenInput: EditText
-    private lateinit var repoInput: EditText
+    private lateinit var accountBox: LinearLayout
     private lateinit var fileLabel: TextView
-    private lateinit var uploadBtn: Button
     private lateinit var pickBtn: Button
-    private lateinit var progress: ProgressBar
+    private lateinit var uploadBtn: Button
+    private lateinit var fast: Switch
+    private lateinit var bar: ProgressBar
     private lateinit var status: TextView
-    private lateinit var linkBox: LinearLayout
+    private lateinit var resultCard: LinearLayout
     private lateinit var linkText: TextView
 
-    private var pickedUri: Uri? = null
-    private var pickedName: String = "clip.mp4"
-    private var pickedMime: String = "video/mp4"
-
-    companion object { private const val REQ_PICK = 101 }
+    private var uri: Uri? = null
+    private var name = "video.mp4"
+    private var mime = "video/mp4"
+    private var busy = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildUi()
-        tokenInput.setText(prefs.getString("token", ""))
-        repoInput.setText(prefs.getString("repo", "alhsryahmd266-jpg/video-drop"))
-        handleIncoming(intent)
+        showAccounts()
+        incoming(intent)
     }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        handleIncoming(intent)
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); incoming(intent) }
+
+    private fun incoming(i: Intent?) {
+        if (busy || i?.action != Intent.ACTION_SEND) return
+        @Suppress("DEPRECATION")
+        val u = i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) ?: return
+        picked(u)
     }
 
-    private fun handleIncoming(i: Intent?) {
-        if (i?.action == Intent.ACTION_SEND && i.type?.startsWith("video/") == true) {
-            @Suppress("DEPRECATION")
-            val uri = i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) ?: return
-            onPicked(uri, i.type ?: "video/mp4")
+    // ---------- الحسابات ----------
+    private fun accounts(): JSONArray = try { JSONArray(prefs.getString("accounts", "[]")) } catch (_: Throwable) { JSONArray() }
+    private fun selected(): Int = prefs.getInt("sel", 0).coerceIn(0, maxOf(0, accounts().length() - 1))
+    private fun current(): JSONObject? = accounts().optJSONObject(selected())
+
+    private fun showAccounts() {
+        accountBox.removeAllViews()
+        val list = accounts()
+        if (list.length() == 0) accountBox.addView(text("مفيش حساب لسه. اضغط «إضافة حساب» والصق التوكن.", 14f, MUTED))
+        for (i in 0 until list.length()) {
+            val a = list.getJSONObject(i)
+            val on = i == selected()
+            accountBox.addView(text((if (on) "●  " else "○  ") + a.getString("repo") + if (a.optBoolean("private")) "  🔒" else "",
+                15f, if (on) ACCENT else TEXT).apply {
+                setPadding(dp(6), dp(10), dp(6), dp(10))
+                setOnClickListener { if (!busy) { prefs.edit().putInt("sel", i).apply(); showAccounts() } }
+                setOnLongClickListener { if (!busy) confirmRemove(i); true }
+            })
         }
     }
 
-    private fun onPicked(uri: Uri, mime: String) {
-        pickedUri = uri; pickedMime = mime
-        pickedName = queryDisplayName(uri) ?: ("clip_" + System.currentTimeMillis() + extFor(mime))
-        fileLabel.text = "الفيديو الجاهز للرفع: $pickedName"
-        uploadBtn.isEnabled = true
-        linkBox.visibility = View.GONE
-        status.text = ""
+    private fun confirmRemove(i: Int) {
+        AlertDialog.Builder(this).setMessage("تمسح الحساب ده من التطبيق؟")
+            .setPositiveButton("امسح") { _, _ ->
+                val a = accounts(); a.remove(i)
+                prefs.edit().putString("accounts", a.toString()).putInt("sel", 0).apply(); showAccounts()
+            }.setNegativeButton("إلغاء", null).show()
     }
 
-    private fun extFor(mime: String) = when {
-        mime.contains("mp4") -> ".mp4"
-        mime.contains("webm") -> ".webm"
-        mime.contains("3gpp") -> ".3gp"
-        else -> ".mp4"
+    private fun addAccount() {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0); layoutDirection = View.LAYOUT_DIRECTION_RTL }
+        val token = EditText(this).apply { hint = "الصق توكن GitHub"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
+        val repo = EditText(this).apply { hint = "اسم المستودع"; setText("video-drop") }
+        val priv = Switch(this).apply { text = "مستودع خاص (الرابط مش هيفتح غير بالتوكن)" }
+        box.addView(token); box.addView(repo); box.addView(priv)
+        AlertDialog.Builder(this).setTitle("إضافة حساب").setView(box)
+            .setPositiveButton("إضافة") { _, _ ->
+                val t = token.text.toString().trim(); val r = repo.text.toString().trim().ifEmpty { "video-drop" }
+                if (t.isEmpty()) { toast("الصق التوكن"); return@setPositiveButton }
+                status.text = "بتأكد من الحساب…"
+                Thread {
+                    try {
+                        val owner = GitHub.login(t)
+                        GitHub.ensureRepo(t, owner, r, priv.isChecked)
+                        runOnUiThread {
+                            val a = accounts()
+                            a.put(JSONObject().put("token", t).put("repo", "$owner/$r").put("private", priv.isChecked))
+                            prefs.edit().putString("accounts", a.toString()).putInt("sel", a.length() - 1).apply()
+                            showAccounts(); status.text = "تم ربط $owner ✅"
+                        }
+                    } catch (e: Throwable) { runOnUiThread { status.text = "فشل: ${e.message}" } }
+                }.start()
+            }.setNegativeButton("إلغاء", null).show()
     }
 
-    private fun queryDisplayName(uri: Uri): String? {
-        return try {
-            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                if (c.moveToFirst()) c.getString(0) else null
+    // ---------- الفيديو ----------
+    private fun picked(u: Uri) {
+        uri = u
+        mime = contentResolver.getType(u) ?: "video/mp4"
+        name = "video.mp4"
+        var size = 0L
+        try {
+            contentResolver.query(u, null, null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val n = c.getColumnIndex(OpenableColumns.DISPLAY_NAME); if (n >= 0) name = c.getString(n) ?: name
+                    val s = c.getColumnIndex(OpenableColumns.SIZE); if (s >= 0) size = c.getLong(s)
+                }
             }
-        } catch (_: Throwable) { null }
-    }
-
-    private fun pickManually() {
-        val i = Intent(Intent.ACTION_GET_CONTENT).setType("video/*").addCategory(Intent.CATEGORY_OPENABLE)
-        @Suppress("DEPRECATION")
-        startActivityForResult(Intent.createChooser(i, "اختر فيديو"), REQ_PICK)
+        } catch (_: Throwable) {}
+        fileLabel.text = "🎬 $name\n${mb(size)}"
+        resultCard.visibility = View.GONE; status.text = ""; bar.progress = 0
+        uploadBtn.isEnabled = true; uploadBtn.alpha = 1f
     }
 
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_PICK && resultCode == RESULT_OK) {
-            data?.data?.let { onPicked(it, contentResolver.getType(it) ?: "video/mp4") }
-        }
+        if (requestCode == 1 && resultCode == RESULT_OK) data?.data?.let { picked(it) }
     }
 
-    private fun saveSettings() {
-        prefs.edit()
-            .putString("token", tokenInput.text.toString().trim())
-            .putString("repo", repoInput.text.toString().trim())
-            .apply()
-        toast("اتحفظ ✅")
+    private fun setBusy(b: Boolean) {
+        busy = b
+        uploadBtn.isEnabled = !b && uri != null; uploadBtn.alpha = if (uploadBtn.isEnabled) 1f else 0.4f
+        pickBtn.isEnabled = !b; fast.isEnabled = !b
+        bar.visibility = if (b) View.VISIBLE else View.GONE
+        if (b) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
-    private fun startUpload() {
-        val token = tokenInput.text.toString().trim()
-        val repo = repoInput.text.toString().trim()
-        val uri = pickedUri
-        if (token.isEmpty() || repo.isEmpty()) { toast("حط التوكن واسم المستودع واضغط حفظ"); return }
-        if (uri == null) { toast("اختر فيديو الأول"); return }
-        saveSettingsSilently(token, repo)
-        setBusy(true, "جاري إنشاء إصدار جديد…")
-        bg.execute {
+    private fun start() {
+        val u = uri ?: return
+        val acc = current() ?: run { addAccount(); return }
+        setBusy(true); resultCard.visibility = View.GONE; bar.progress = 0
+        val tmp = File(cacheDir, "upload.mp4").apply { delete() }
+        if (fast.isChecked) {
+            status.text = "بضغط الفيديو…"
+            Compressor.compress(this, u, tmp, { p -> bar.progress = p; status.text = "بضغط الفيديو… $p%" }) { ok ->
+                upload(acc, u, if (ok && tmp.length() > 0) tmp else null)
+            }
+        } else upload(acc, u, null)
+    }
+
+    /** compressed = null يعني ارفع الأصل. لو الضغط طلع أكبر من الأصل بنرفع الأصل. */
+    private fun upload(acc: JSONObject, original: Uri, compressed: File?) {
+        status.text = "بجهّز الرفع…"; bar.progress = 0
+        Thread {
+            var release: GitHub.Release? = null
+            val token = acc.getString("token"); val repo = acc.getString("repo")
+            var copy: File? = null
             try {
-                val tag = "clip-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(java.util.Date())
-                val uploadUrlTemplate = createRelease(token, repo, tag)
-                runOnUiThread { status.text = "جاري رفع الفيديو…" }
-                val downloadUrl = uploadAsset(token, uploadUrlTemplate, uri, pickedName, pickedMime)
+                var origSize = contentResolver.openAssetFileDescriptor(original, "r")?.use { it.length } ?: -1L
+                var src: File? = compressed
+                if (origSize <= 0) {   // المصدر لا يعطي الحجم: ننسخه مؤقتاً
+                    val f = File(cacheDir, "original.bin")
+                    contentResolver.openInputStream(original)!!.use { i -> f.outputStream().use { o -> i.copyTo(o) } }
+                    copy = f; origSize = f.length()
+                }
+                if (src != null && src.length() >= origSize) src = null
+                val file = src ?: copy
+                val size = file?.length() ?: origSize
+                val fileName = if (src != null) name.substringBeforeLast('.') + "_small.mp4" else name
+                val type = if (src != null) "video/mp4" else mime
+                val rel = GitHub.createRelease(token, repo, "clip-" + SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(Date()))
+                release = rel
+                val t0 = System.currentTimeMillis(); var last = 0L
+                val input = file?.inputStream() ?: contentResolver.openInputStream(original)!!
+                val url = input.use { stream ->
+                    GitHub.upload(token, rel.uploadUrl, fileName, type, stream, size) { done ->
+                        val now = System.currentTimeMillis()
+                        if (now - last > 200 || done == size) {
+                            last = now
+                            val pct = (done * 100 / size).toInt()
+                            val speed = done / 1048576.0 / maxOf(0.001, (now - t0) / 1000.0)
+                            runOnUiThread { bar.progress = pct; status.text = "برفع… $pct%  •  %.1f MB/s  •  ${mb(size)}".format(Locale.US, speed) }
+                        }
+                    }
+                }
                 runOnUiThread {
-                    setBusy(false, "تم ✅")
-                    showLink(downloadUrl)
+                    setBusy(false); status.text = "تم الرفع ✅"
+                    linkText.text = url; resultCard.visibility = View.VISIBLE; copyLink()
                 }
             } catch (e: Throwable) {
-                runOnUiThread { setBusy(false, "فشل: ${e.message}") }
+                release?.let { GitHub.deleteRelease(token, repo, it.id) }
+                runOnUiThread { setBusy(false); status.text = "فشل: ${e.message}\nاضغط «ارفع» تاني." }
+            } finally {
+                compressed?.delete(); copy?.delete()
             }
-        }
+        }.start()
     }
 
-    private fun saveSettingsSilently(token: String, repo: String) {
-        prefs.edit().putString("token", token).putString("repo", repo).apply()
+    private fun copyLink() {
+        (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("link", linkText.text))
+        toast("الرابط اتنسخ ✅")
     }
 
-    /** ينشئ Release جديد على GitHub ويرجّع upload_url (بدون الجزء {?name,label}). */
-    private fun createRelease(token: String, repo: String, tag: String): String {
-        val url = URL("https://api.github.com/repos/$repo/releases")
-        val c = (url.openConnection() as HttpURLConnection)
-        c.requestMethod = "POST"
-        c.setRequestProperty("Authorization", "Bearer $token")
-        c.setRequestProperty("Accept", "application/vnd.github+json")
-        c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-        c.doOutput = true
-        val body = JSONObject().put("tag_name", tag).put("name", tag).toString()
-        c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-        val code = c.responseCode
-        val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.readText() ?: ""
-        if (code !in 200..299) throw RuntimeException("إنشاء الإصدار فشل ($code): ${text.take(200)}")
-        val uploadUrl = JSONObject(text).getString("upload_url")
-        return uploadUrl.substringBefore("{")
+    // ---------- الواجهة ----------
+    private val BG = 0xFF0B1020.toInt()
+    private val CARD = 0xFF161D33.toInt()
+    private val TEXT = 0xFFF2F4FF.toInt()
+    private val MUTED = 0xFF98A2C3.toInt()
+    private val ACCENT = 0xFF4DE1C1.toInt()
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun mb(b: Long) = if (b <= 0) "" else "%.1f MB".format(Locale.US, b / 1048576.0)
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+    private fun text(s: String, size: Float, color: Int) = TextView(this).apply { text = s; textSize = size; setTextColor(color); textAlignment = View.TEXT_ALIGNMENT_VIEW_START }
+
+    private fun round(colors: IntArray, radius: Int) =
+        GradientDrawable(GradientDrawable.Orientation.TL_BR, colors).apply { cornerRadius = dp(radius).toFloat() }
+
+    private fun button(s: String, colors: IntArray, fg: Int, onClick: () -> Unit) = Button(this).apply {
+        text = s; textSize = 16f; setTextColor(fg); isAllCaps = false; typeface = Typeface.DEFAULT_BOLD
+        background = round(colors, 16); stateListAnimator = null; setPadding(dp(12), dp(14), dp(12), dp(14))
+        setOnClickListener { onClick() }
     }
 
-    /** يرفع الفيديو كـ asset على الـ Release (استريم مباشر من المعرض، بدون تحميله كامل في الذاكرة). */
-    private fun uploadAsset(token: String, uploadUrlBase: String, uri: Uri, name: String, mime: String): String {
-        val encoded = URLEncoder.encode(name, "UTF-8")
-        val url = URL("$uploadUrlBase?name=$encoded")
-        val c = (url.openConnection() as HttpURLConnection)
-        c.requestMethod = "POST"
-        c.setRequestProperty("Authorization", "Bearer $token")
-        c.setRequestProperty("Accept", "application/vnd.github+json")
-        c.setRequestProperty("Content-Type", mime)
-        c.doOutput = true
-        c.setChunkedStreamingMode(64 * 1024)
-        contentResolver.openInputStream(uri)?.use { input ->
-            c.outputStream.use { output ->
-                val buf = ByteArray(64 * 1024)
-                while (true) {
-                    val n = input.read(buf)
-                    if (n <= 0) break
-                    output.write(buf, 0, n)
-                }
-            }
-        } ?: throw RuntimeException("تعذّر فتح الفيديو")
-        val code = c.responseCode
-        val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.readText() ?: ""
-        if (code !in 200..299) throw RuntimeException("رفع الفيديو فشل ($code): ${text.take(200)}")
-        return JSONObject(text).getString("browser_download_url")
+    private fun card(vararg children: View) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; background = round(intArrayOf(CARD, CARD), 20); setPadding(dp(16), dp(14), dp(16), dp(16))
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) }
+        children.forEach { addView(it) }
     }
 
-    private fun showLink(url: String) {
-        linkBox.visibility = View.VISIBLE
-        linkText.text = url
-    }
+    private fun spaced(v: View) = v.apply { layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) } }
 
-    private fun setBusy(busy: Boolean, msg: String) {
-        progress.visibility = if (busy) View.VISIBLE else View.GONE
-        uploadBtn.isEnabled = !busy && pickedUri != null
-        pickBtn.isEnabled = !busy
-        status.text = msg
-    }
-
-    private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_SHORT).show()
-
-    // ---------- بناء الواجهة (بدون XML) ----------
     private fun buildUi() {
-        val dp = resources.displayMetrics.density
-        fun px(v: Int) = (v * dp).toInt()
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(24), dp(18), dp(32)); layoutDirection = View.LAYOUT_DIRECTION_RTL }
 
-        fun label(t: String, size: Float = 14f, color: Int = Color.DKGRAY) = TextView(this).apply {
-            text = t; textSize = size; setTextColor(color); setPadding(0, px(6), 0, px(4))
-        }
-        fun edit(hint: String) = EditText(this).apply { this.hint = hint; setPadding(px(12), px(10), px(12), px(10)) }
-        fun btn(t: String, bgColor: Int, onClick: () -> Unit) = Button(this).apply {
-            text = t; setBackgroundColor(bgColor); setTextColor(Color.WHITE); setPadding(px(16), px(14), px(16), px(14))
-            setOnClickListener { onClick() }
-        }
-
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(px(20), px(24), px(20), px(24))
-        }
-
-        col.addView(label("📹 Video Drop", 22f, Color.BLACK))
-        col.addView(label("شارك فيديو من المعرض أو تسجيل الشاشة على هذا التطبيق، أو اختره من هنا، وهيترفع مباشرة كرابط تنزيل على GitHub.", 13f))
-
-        col.addView(label("إعدادات"))
-        tokenInput = edit("GitHub Personal Access Token")
-        col.addView(tokenInput)
-        repoInput = edit("owner/repo (مثال: alhsryahmd266-jpg/video-drop)")
-        col.addView(repoInput)
-        col.addView(btn("حفظ الإعدادات", 0xFF455A64.toInt()) { saveSettings() })
-
-        col.addView(View(this).apply { setBackgroundColor(Color.LTGRAY) }.also {
-            val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, px(1)); lp.topMargin = px(16); lp.bottomMargin = px(16)
-            it.layoutParams = lp
+        root.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; background = round(intArrayOf(0xFF6D4AFF.toInt(), 0xFF1FB6FF.toInt()), 24); setPadding(dp(20), dp(22), dp(20), dp(22))
+            addView(text("ارفع فيديو", 28f, Color.WHITE).apply { typeface = Typeface.DEFAULT_BOLD })
+            addView(text("اختار الفيديو، اضغط ارفع، والرابط يتنسخ لوحده.", 14f, 0xFFE8ECFF.toInt()))
         })
 
-        fileLabel = label("ما اترفعش فيديو لسه. شارك فيديو على التطبيق أو اختار واحد.", 14f, Color.BLACK)
-        col.addView(fileLabel)
+        accountBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(card(text("الحساب", 13f, MUTED), accountBox,
+            spaced(button("➕ إضافة حساب", intArrayOf(0xFF26304F.toInt(), 0xFF26304F.toInt()), TEXT) { if (!busy) addAccount() }),
+            text("اضغط مطوّلاً على حساب لمسحه.", 12f, MUTED)))
 
-        pickBtn = btn("اختيار فيديو", 0xFF607D8B.toInt()) { pickManually() }
-        col.addView(pickBtn)
-
-        uploadBtn = btn("⬆ رفع", 0xFF2E7D32.toInt()) { startUpload() }.apply { isEnabled = false }
-        col.addView(uploadBtn)
-
-        progress = ProgressBar(this).apply { visibility = View.GONE }
-        col.addView(progress)
-
-        status = label("", 13f, Color.BLACK)
-        col.addView(status)
-
-        linkBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
-        linkText = TextView(this).apply {
-            textSize = 13f; setTextColor(0xFF1565C0.toInt()); setPadding(px(4), px(8), px(4), px(8))
+        fileLabel = text("مفيش فيديو مختار", 15f, TEXT)
+        pickBtn = button("📂 اختيار فيديو", intArrayOf(0xFF26304F.toInt(), 0xFF26304F.toInt()), TEXT) {
+            @Suppress("DEPRECATION")
+            startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("video/*").addCategory(Intent.CATEGORY_OPENABLE), 1)
         }
-        linkBox.addView(linkText)
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row.addView(btn("📋 نسخ الرابط", 0xFF1565C0.toInt()) {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("link", linkText.text))
-            toast("اتنسخ ✅")
-        }.apply { layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f) })
-        row.addView(btn("↗ مشاركة", 0xFF6A1B9A.toInt()) {
-            startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"; putExtra(Intent.EXTRA_TEXT, linkText.text.toString())
-            }, null))
-        }.apply {
-            val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f); lp.marginStart = px(8)
-            layoutParams = lp
-        })
-        linkBox.addView(row)
-        col.addView(linkBox)
+        fast = Switch(this).apply { text = "رفع سريع (ضغط الفيديو الأول)"; textSize = 15f; setTextColor(TEXT); isChecked = prefs.getBoolean("fast", true)
+            setOnCheckedChangeListener { _, c -> prefs.edit().putBoolean("fast", c).apply() } }
+        root.addView(card(fileLabel, spaced(pickBtn), spaced(fast)))
 
-        setContentView(ScrollView(this).apply { addView(col) })
+        uploadBtn = button("⬆ ارفع", intArrayOf(0xFF4DE1C1.toInt(), 0xFF3BC8F5.toInt()), 0xFF06121A.toInt()) { start() }
+        uploadBtn.isEnabled = false; uploadBtn.alpha = 0.4f
+        uploadBtn.layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(18) }
+        root.addView(uploadBtn)
+
+        bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100; visibility = View.GONE }
+        root.addView(spaced(bar))
+        status = text("", 14f, MUTED).apply { gravity = Gravity.CENTER_HORIZONTAL }
+        root.addView(spaced(status))
+
+        linkText = text("", 13f, ACCENT).apply { setTextIsSelectable(true); textDirection = View.TEXT_DIRECTION_LTR }
+        resultCard = card(text("الرابط", 13f, MUTED), linkText,
+            spaced(button("📋 نسخ الرابط", intArrayOf(0xFF26304F.toInt(), 0xFF26304F.toInt()), TEXT) { copyLink() }),
+            spaced(button("↗ إرسال لأي تطبيق", intArrayOf(0xFF6D4AFF.toInt(), 0xFF6D4AFF.toInt()), Color.WHITE) {
+                startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, linkText.text.toString()), "إرسال الرابط"))
+            }))
+        resultCard.visibility = View.GONE
+        root.addView(resultCard)
+
+        setContentView(ScrollView(this).apply { setBackgroundColor(BG); addView(root) })
+        window.statusBarColor = BG; window.navigationBarColor = BG
     }
 }

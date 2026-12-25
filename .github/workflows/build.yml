@@ -14,10 +14,13 @@ jobs:
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: "8.7" }
-      - name: Build debug APK
+      - name: Build release APK
+        env: { KS_B64: "${{ secrets.KS_B64 }}", KS_PASS: "${{ secrets.KS_PASS }}" }
         run: |
+          echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/r.p12"
+          export KS_FILE="$RUNNER_TEMP/r.p12"
           set -o pipefail
-          gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
+          gradle assembleRelease --no-daemon --stacktrace 2>&1 | tee build.log
       - name: Push build log
         if: always()
         run: |
@@ -28,9 +31,9 @@ jobs:
           git commit -q -m "build log" || true
           git push -q -f origin ci-logs || true
       - name: Collect
-        run: cp app/build/outputs/apk/debug/app-debug.apk VideoDrop.apk
+        run: cp app/build/outputs/apk/release/app-release.apk VideoDrop.apk
       - uses: actions/upload-artifact@v4
         with: { name: VideoDrop, path: VideoDrop.apk }
       - name: Release
         env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh release create "v1.0.${{ github.run_number }}" VideoDrop.apk --title "Video Drop 1.0.${{ github.run_number }}" --notes "Debug APK"
+        run: gh release create "v1.0.${{ github.run_number }}" VideoDrop.apk --title "Video Drop 1.0.${{ github.run_number }}" --notes "Signed APK"

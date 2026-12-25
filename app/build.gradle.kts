@@ -11,11 +11,20 @@ android {
         applicationId = "app.videodrop"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
+        versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
         versionName = "1.0"
     }
+    signingConfigs {
+        create("fixed") {
+            storeFile = file(System.getenv("KS_FILE") ?: "missing.p12")
+            storePassword = System.getenv("KS_PASS")
+            keyAlias = "videodrop"
+            keyPassword = System.getenv("KS_PASS")
+            storeType = "pkcs12"
+        }
+    }
     buildTypes {
-        getByName("debug") { isMinifyEnabled = false }
+        getByName("release") { isMinifyEnabled = false; signingConfig = signingConfigs.getByName("fixed") }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -25,5 +34,7 @@ android {
 }
 
 dependencies {
-    implementation("org.json:json:20240303")
+    implementation("androidx.media3:media3-transformer:1.3.1")
+    implementation("androidx.media3:media3-effect:1.3.1")
+    implementation("androidx.media3:media3-common:1.3.1")
 }
