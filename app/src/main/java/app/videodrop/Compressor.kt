@@ -41,7 +41,7 @@ object Compressor {
             val transformer = Transformer.Builder(ctx)
                 .setVideoMimeType(MimeTypes.VIDEO_H264)
                 .setEncoderFactory(DefaultEncoderFactory.Builder(ctx)
-                    .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(2_500_000).build())
+                    .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(1_800_000).build())
                     .build())
                 .addListener(object : Transformer.Listener {
                     override fun onCompleted(composition: Composition, exportResult: ExportResult) { finished = true; onDone(true) }

@@ -191,8 +191,8 @@ class MainActivity : Activity() {
                         if (now - last > 200 || done == size) {
                             last = now
                             val pct = (done * 100 / size).toInt()
-                            val speed = done / 1048576.0 / maxOf(0.001, (now - t0) / 1000.0)
-                            runOnUiThread { bar.progress = pct; status.text = "برفع… $pct%  •  %.1f MB/s  •  ${mb(size)}".format(Locale.US, speed) }
+                            val speed = String.format(Locale.US, "%.1f", done / 1048576.0 / maxOf(0.001, (now - t0) / 1000.0))
+                            runOnUiThread { bar.progress = pct; status.text = "برفع… $pct%  •  $speed MB/s  •  ${mb(size)}" }
                         }
                     }
                 }
