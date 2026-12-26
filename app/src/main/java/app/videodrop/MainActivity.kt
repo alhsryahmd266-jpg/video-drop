@@ -38,8 +38,8 @@ class MainActivity : Activity() {
     private lateinit var linkText: TextView
 
     private var uri: Uri? = null
-    private var name = "video.mp4"
-    private var mime = "video/mp4"
+    private var name = "file.bin"
+    private var mime = "application/octet-stream"
     private var busy = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -116,8 +116,8 @@ class MainActivity : Activity() {
     // ---------- الفيديو ----------
     private fun picked(u: Uri) {
         uri = u
-        mime = contentResolver.getType(u) ?: "video/mp4"
-        name = "video.mp4"
+        mime = contentResolver.getType(u) ?: "application/octet-stream"
+        name = u.lastPathSegment?.substringAfterLast('/') ?: "file.bin"
         var size = 0L
         try {
             contentResolver.query(u, null, null, null, null)?.use { c ->
@@ -127,7 +127,7 @@ class MainActivity : Activity() {
                 }
             }
         } catch (_: Throwable) {}
-        fileLabel.text = "🎬 $name\n${mb(size)}"
+        fileLabel.text = "📄 $name\n${mb(size)}"
         resultCard.visibility = View.GONE; status.text = ""; bar.progress = 0
         uploadBtn.isEnabled = true; uploadBtn.alpha = 1f
     }
@@ -152,7 +152,7 @@ class MainActivity : Activity() {
         val acc = current() ?: run { addAccount(); return }
         setBusy(true); resultCard.visibility = View.GONE; bar.progress = 0
         val tmp = File(cacheDir, "upload.mp4").apply { delete() }
-        if (fast.isChecked) {
+        if (fast.isChecked && mime.startsWith("video/")) {
             status.text = "بضغط الفيديو…"
             Compressor.compress(this, u, tmp, { p -> bar.progress = p; status.text = "بضغط الفيديو… $p%" }) { ok ->
                 upload(acc, u, if (ok && tmp.length() > 0) tmp else null)
@@ -180,12 +180,13 @@ class MainActivity : Activity() {
                 val size = file?.length() ?: origSize
                 val fileName = if (src != null) name.substringBeforeLast('.') + "_small.mp4" else name
                 val type = if (src != null) "video/mp4" else mime
+                if (size >= 2L * 1024 * 1024 * 1024) throw RuntimeException("الملف أكبر من 2 جيجا، وده أقصى حجم في GitHub")
                 val rel = GitHub.createRelease(token, repo, "clip-" + SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(Date()))
                 release = rel
                 val t0 = System.currentTimeMillis(); var last = 0L
                 val input = file?.inputStream() ?: contentResolver.openInputStream(original)!!
                 val url = input.use { stream ->
-                    GitHub.upload(token, rel.uploadUrl, fileName, type, stream, size) { done ->
+                    GitHub.upload(token, rel.uploadUrl, safeName(fileName), type, stream, size) { done ->
                         val now = System.currentTimeMillis()
                         if (now - last > 200 || done == size) {
                             last = now
@@ -206,6 +207,13 @@ class MainActivity : Activity() {
                 compressed?.delete(); copy?.delete()
             }
         }.start()
+    }
+
+    /** GitHub بيغيّر الأسماء العربية والرموز، فنحوّلها لاسم آمن مع الحفاظ على الامتداد. */
+    private fun safeName(n: String): String {
+        if (n.all { it.code < 128 && (it.isLetterOrDigit() || it in "._-") }) return n
+        val ext = n.substringAfterLast('.', "").filter { it.code < 128 && it.isLetterOrDigit() }
+        return "file_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + if (ext.isEmpty()) "" else ".$ext"
     }
 
     private fun copyLink() {
@@ -247,8 +255,8 @@ class MainActivity : Activity() {
 
         root.addView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; background = round(intArrayOf(0xFF6D4AFF.toInt(), 0xFF1FB6FF.toInt()), 24); setPadding(dp(20), dp(22), dp(20), dp(22))
-            addView(text("ارفع فيديو", 28f, Color.WHITE).apply { typeface = Typeface.DEFAULT_BOLD })
-            addView(text("اختار الفيديو، اضغط ارفع، والرابط يتنسخ لوحده.", 14f, 0xFFE8ECFF.toInt()))
+            addView(text("ارفع أي ملف", 28f, Color.WHITE).apply { typeface = Typeface.DEFAULT_BOLD })
+            addView(text("فيديو، صورة، APK، أو أي ملف. اختاره واضغط ارفع.", 14f, 0xFFE8ECFF.toInt()))
         })
 
         accountBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -256,12 +264,12 @@ class MainActivity : Activity() {
             spaced(button("➕ إضافة حساب", intArrayOf(0xFF26304F.toInt(), 0xFF26304F.toInt()), TEXT) { if (!busy) addAccount() }),
             text("اضغط مطوّلاً على حساب لمسحه.", 12f, MUTED)))
 
-        fileLabel = text("مفيش فيديو مختار", 15f, TEXT)
-        pickBtn = button("📂 اختيار فيديو", intArrayOf(0xFF26304F.toInt(), 0xFF26304F.toInt()), TEXT) {
+        fileLabel = text("مفيش ملف مختار", 15f, TEXT)
+        pickBtn = button("📂 اختيار ملف", intArrayOf(0xFF26304F.toInt(), 0xFF26304F.toInt()), TEXT) {
             @Suppress("DEPRECATION")
-            startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("video/*").addCategory(Intent.CATEGORY_OPENABLE), 1)
+            startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE), 1)
         }
-        fast = Switch(this).apply { text = "رفع سريع (ضغط الفيديو الأول)"; textSize = 15f; setTextColor(TEXT); isChecked = prefs.getBoolean("fast", true)
+        fast = Switch(this).apply { text = "ضغط الفيديو قبل الرفع (أسرع)"; textSize = 15f; setTextColor(TEXT); isChecked = prefs.getBoolean("fast", true)
             setOnCheckedChangeListener { _, c -> prefs.edit().putBoolean("fast", c).apply() } }
         root.addView(card(fileLabel, spaced(pickBtn), spaced(fast)))
 
