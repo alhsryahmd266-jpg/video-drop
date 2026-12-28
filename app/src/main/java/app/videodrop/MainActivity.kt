@@ -47,6 +47,7 @@ class MainActivity : Activity() {
         buildUi()
         showAccounts()
         incoming(intent)
+        if (android.os.Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 5)
     }
 
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); incoming(intent) }
@@ -83,13 +84,13 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setMessage("تمسح الحساب ده من التطبيق؟")
             .setPositiveButton("امسح") { _, _ ->
                 val a = accounts(); a.remove(i)
-                prefs.edit().putString("accounts", a.toString()).putInt("sel", 0).apply(); showAccounts()
+                prefs.edit().putString("accounts", a.toString()).putInt("sel", 0).commit(); showAccounts()
             }.setNegativeButton("إلغاء", null).show()
     }
 
     private fun addAccount() {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0); layoutDirection = View.LAYOUT_DIRECTION_RTL }
-        val token = EditText(this).apply { hint = "الصق توكن GitHub"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
+        val token = EditText(this).apply { hint = "الصق توكن GitHub"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD; setText(prefs.getString("draft_token", "")) }
         val repo = EditText(this).apply { hint = "اسم المستودع"; setText("video-drop") }
         val priv = Switch(this).apply { text = "مستودع خاص (الرابط مش هيفتح غير بالتوكن)" }
         box.addView(token); box.addView(repo); box.addView(priv)
@@ -98,6 +99,7 @@ class MainActivity : Activity() {
                 val t = token.text.toString().trim(); val r = repo.text.toString().trim().ifEmpty { "video-drop" }
                 if (t.isEmpty()) { toast("الصق التوكن"); return@setPositiveButton }
                 status.text = "بتأكد من الحساب…"
+                prefs.edit().putString("draft_token", t).commit()
                 Thread {
                     try {
                         val owner = GitHub.login(t)
@@ -105,7 +107,7 @@ class MainActivity : Activity() {
                         runOnUiThread {
                             val a = accounts()
                             a.put(JSONObject().put("token", t).put("repo", "$owner/$r").put("private", priv.isChecked))
-                            prefs.edit().putString("accounts", a.toString()).putInt("sel", a.length() - 1).apply()
+                            prefs.edit().putString("accounts", a.toString()).putInt("sel", a.length() - 1).commit()
                             showAccounts(); status.text = "تم ربط $owner ✅"
                         }
                     } catch (e: Throwable) { runOnUiThread { status.text = "فشل: ${e.message}" } }
@@ -129,6 +131,8 @@ class MainActivity : Activity() {
         } catch (_: Throwable) {}
         fileLabel.text = "📄 $name\n${mb(size)}"
         resultCard.visibility = View.GONE; status.text = ""; bar.progress = 0
+        UploadState.text = ""; UploadState.link = ""
+        prefs.edit().remove("last_status").remove("last_link").apply()
         uploadBtn.isEnabled = true; uploadBtn.alpha = 1f
     }
 
@@ -143,77 +147,31 @@ class MainActivity : Activity() {
         uploadBtn.isEnabled = !b && uri != null; uploadBtn.alpha = if (uploadBtn.isEnabled) 1f else 0.4f
         pickBtn.isEnabled = !b; fast.isEnabled = !b
         bar.visibility = if (b) View.VISIBLE else View.GONE
-        if (b) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
+
+    /** يعرض حالة الخدمة (أو آخر نتيجة محفوظة). */
+    private fun render() {
+        val st = UploadState
+        setBusy(st.busy)
+        val text = st.text.ifEmpty { prefs.getString("last_status", "") ?: "" }
+        val link = if (st.busy) "" else st.link.ifEmpty { if (st.text.isEmpty()) prefs.getString("last_link", "") ?: "" else "" }
+        status.text = text; bar.progress = st.percent
+        if (link.isNotEmpty()) { linkText.text = link; resultCard.visibility = View.VISIBLE } else resultCard.visibility = View.GONE
+    }
+
+    override fun onResume() { super.onResume(); UploadState.listener = { render() }; render() }
+    override fun onPause() { UploadState.listener = null; super.onPause() }
 
     private fun start() {
         val u = uri ?: return
         val acc = current() ?: run { addAccount(); return }
-        setBusy(true); resultCard.visibility = View.GONE; bar.progress = 0
-        val tmp = File(cacheDir, "upload.mp4").apply { delete() }
-        if (fast.isChecked && mime.startsWith("video/")) {
-            status.text = "بضغط الفيديو…"
-            Compressor.compress(this, u, tmp, { p -> bar.progress = p; status.text = "بضغط الفيديو… $p%" }) { ok ->
-                upload(acc, u, if (ok && tmp.length() > 0) tmp else null)
-            }
-        } else upload(acc, u, null)
-    }
-
-    /** compressed = null يعني ارفع الأصل. لو الضغط طلع أكبر من الأصل بنرفع الأصل. */
-    private fun upload(acc: JSONObject, original: Uri, compressed: File?) {
-        status.text = "بجهّز الرفع…"; bar.progress = 0
-        Thread {
-            var release: GitHub.Release? = null
-            val token = acc.getString("token"); val repo = acc.getString("repo")
-            var copy: File? = null
-            try {
-                var origSize = contentResolver.openAssetFileDescriptor(original, "r")?.use { it.length } ?: -1L
-                var src: File? = compressed
-                if (origSize <= 0) {   // المصدر لا يعطي الحجم: ننسخه مؤقتاً
-                    val f = File(cacheDir, "original.bin")
-                    contentResolver.openInputStream(original)!!.use { i -> f.outputStream().use { o -> i.copyTo(o) } }
-                    copy = f; origSize = f.length()
-                }
-                if (src != null && src.length() >= origSize) src = null
-                val file = src ?: copy
-                val size = file?.length() ?: origSize
-                val fileName = if (src != null) name.substringBeforeLast('.') + "_small.mp4" else name
-                val type = if (src != null) "video/mp4" else mime
-                if (size >= 2L * 1024 * 1024 * 1024) throw RuntimeException("الملف أكبر من 2 جيجا، وده أقصى حجم في GitHub")
-                val rel = GitHub.createRelease(token, repo, "clip-" + SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(Date()))
-                release = rel
-                val t0 = System.currentTimeMillis(); var last = 0L
-                val input = file?.inputStream() ?: contentResolver.openInputStream(original)!!
-                val url = input.use { stream ->
-                    GitHub.upload(token, rel.uploadUrl, safeName(fileName), type, stream, size) { done ->
-                        val now = System.currentTimeMillis()
-                        if (now - last > 200 || done == size) {
-                            last = now
-                            val pct = (done * 100 / size).toInt()
-                            val speed = String.format(Locale.US, "%.1f", done / 1048576.0 / maxOf(0.001, (now - t0) / 1000.0))
-                            runOnUiThread { bar.progress = pct; status.text = "برفع… $pct%  •  $speed MB/s  •  ${mb(size)}" }
-                        }
-                    }
-                }
-                runOnUiThread {
-                    setBusy(false); status.text = "تم الرفع ✅"
-                    linkText.text = url; resultCard.visibility = View.VISIBLE; copyLink()
-                }
-            } catch (e: Throwable) {
-                release?.let { GitHub.deleteRelease(token, repo, it.id) }
-                runOnUiThread { setBusy(false); status.text = "فشل: ${e.message}\nاضغط «ارفع» تاني." }
-            } finally {
-                compressed?.delete(); copy?.delete()
-            }
-        }.start()
-    }
-
-    /** GitHub بيغيّر الأسماء العربية والرموز، فنحوّلها لاسم آمن مع الحفاظ على الامتداد. */
-    private fun safeName(n: String): String {
-        if (n.all { it.code < 128 && (it.isLetterOrDigit() || it in "._-") }) return n
-        val ext = n.substringAfterLast('.', "").filter { it.code < 128 && it.isLetterOrDigit() }
-        return "file_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + if (ext.isEmpty()) "" else ".$ext"
+        val i = Intent(this, UploadService::class.java).setData(u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            .putExtra("token", acc.getString("token")).putExtra("repo", acc.getString("repo"))
+            .putExtra("name", name).putExtra("mime", mime).putExtra("compress", fast.isChecked)
+        try {
+            startForegroundService(i)
+            setBusy(true); resultCard.visibility = View.GONE; status.text = "بدأ الرفع… تقدر تخرج من التطبيق"
+        } catch (e: Throwable) { status.text = "فشل بدء الرفع: ${e.message}" }
     }
 
     private fun copyLink() {
@@ -269,8 +227,8 @@ class MainActivity : Activity() {
             @Suppress("DEPRECATION")
             startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE), 1)
         }
-        fast = Switch(this).apply { text = "ضغط الفيديو قبل الرفع (أسرع)"; textSize = 15f; setTextColor(TEXT); isChecked = prefs.getBoolean("fast", true)
-            setOnCheckedChangeListener { _, c -> prefs.edit().putBoolean("fast", c).apply() } }
+        fast = Switch(this).apply { text = "ضغط الفيديو قبل الرفع (اختياري)"; textSize = 15f; setTextColor(TEXT); isChecked = prefs.getBoolean("compress2", false)
+            setOnCheckedChangeListener { _, c -> prefs.edit().putBoolean("compress2", c).apply() } }
         root.addView(card(fileLabel, spaced(pickBtn), spaced(fast)))
 
         uploadBtn = button("⬆ ارفع", intArrayOf(0xFF4DE1C1.toInt(), 0xFF3BC8F5.toInt()), 0xFF06121A.toInt()) { start() }
