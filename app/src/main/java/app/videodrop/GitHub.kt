@@ -43,28 +43,31 @@ object GitHub {
         return JSONObject(t).getString("login")
     }
 
-    /** يتأكد إن المستودع موجود، ولو مش موجود ينشئه. */
-    fun ensureRepo(token: String, owner: String, name: String, private: Boolean) {
-        val (code, _) = read(open("https://api.github.com/repos/$owner/$name", token))
+    const val REPO = "video-drop"
+
+    /** يتأكد إن مستودع الرفع موجود في حساب صاحب التوكن، ولو مش موجود ينشئه. */
+    fun ensureRepo(token: String, owner: String) {
+        val (code, _) = read(open("https://api.github.com/repos/$owner/$REPO", token))
         if (code == 200) return
         if (code != 404) throw RuntimeException(explain(code))
         val (c2, _) = send(open("https://api.github.com/user/repos", token, "POST"),
-            JSONObject().put("name", name).put("private", private).put("auto_init", true))
-        if (c2 !in 200..299) throw RuntimeException("تعذّر إنشاء المستودع: " + explain(c2))
+            JSONObject().put("name", REPO).put("auto_init", true))
+        if (c2 !in 200..299) throw RuntimeException("التوكن ما يقدرش ينشئ مستودع. اعمل توكن classic بصلاحية public_repo: " + explain(c2))
     }
 
-    class Release(val id: Long, val uploadUrl: String)
+    class Release(val id: Long, val uploadUrl: String, val tag: String)
 
     fun createRelease(token: String, repo: String, tag: String): Release {
         val (code, t) = send(open("https://api.github.com/repos/$repo/releases", token, "POST"),
             JSONObject().put("tag_name", tag).put("name", tag))
         if (code !in 200..299) throw RuntimeException(explain(code))
         val j = JSONObject(t)
-        return Release(j.getLong("id"), j.getString("upload_url").substringBefore("{"))
+        return Release(j.getLong("id"), j.getString("upload_url").substringBefore("{"), tag)
     }
 
-    fun deleteRelease(token: String, repo: String, id: Long) {
+    fun deleteRelease(token: String, repo: String, id: Long, tag: String) {
         try { open("https://api.github.com/repos/$repo/releases/$id", token, "DELETE").responseCode } catch (_: Throwable) {}
+        try { open("https://api.github.com/repos/$repo/git/refs/tags/$tag", token, "DELETE").responseCode } catch (_: Throwable) {}
     }
 
     /** رفع بطول معروف (GitHub يحتاج Content-Length) مع تقرير التقدّم. */

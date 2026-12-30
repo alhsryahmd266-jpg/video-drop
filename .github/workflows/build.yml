@@ -6,7 +6,40 @@ on:
 permissions:
   contents: write
 jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.7" }
+      - name: Build test APKs and sample video
+        run: |
+          set -o pipefail
+          gradle assembleDebug assembleDebugAndroidTest --no-daemon 2>&1 | tee ci_e2e.log
+          which ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
+          ffmpeg -v error -f lavfi -i testsrc2=size=1600x720:rate=60 -t 10 -c:v libx264 -b:v 16M -pix_fmt yuv420p test.mp4
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: End-to-end upload on Android 12 emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        env: { TEST_TOKEN: "${{ secrets.TEST_TOKEN }}" }
+        with:
+          api-level: 31
+          arch: x86_64
+          script: bash ci/e2e.sh
+      - name: Push test log
+        if: always()
+        run: |
+          git config user.name ci; git config user.email ci@falcon.local
+          tail -c 40000 ci_e2e.log > /tmp/e2e.txt || echo "no log" > /tmp/e2e.txt
+          git checkout -q -f --orphan ci-e2e && git rm -rfq --cached . 
+          cp /tmp/e2e.txt ci_e2e.log && git add -f ci_e2e.log && git commit -qm "e2e log" && git push -q -f origin ci-e2e
   build:
+    needs: e2e
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

@@ -37,6 +37,8 @@ object Compressor {
         val target = if (h in 1 until limit) h else limit
         val main = Handler(Looper.getMainLooper())
         var finished = false
+        var lastPct = -1; var lastChange = System.currentTimeMillis()
+        fun finish(ok: Boolean) { if (!finished) { finished = true; onDone(ok) } }
         try {
             val transformer = Transformer.Builder(ctx)
                 .setVideoMimeType(MimeTypes.VIDEO_H264)
@@ -44,8 +46,8 @@ object Compressor {
                     .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(1_800_000).build())
                     .build())
                 .addListener(object : Transformer.Listener {
-                    override fun onCompleted(composition: Composition, exportResult: ExportResult) { finished = true; onDone(true) }
-                    override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) { finished = true; onDone(false) }
+                    override fun onCompleted(composition: Composition, exportResult: ExportResult) { finish(true) }
+                    override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) { finish(false) }
                 })
                 .build()
             val item = EditedMediaItem.Builder(MediaItem.fromUri(uri))
@@ -56,10 +58,14 @@ object Compressor {
             main.post(object : Runnable {
                 override fun run() {
                     if (finished) return
-                    if (transformer.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) onProgress(holder.progress)
+                    if (transformer.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) {
+                        if (holder.progress != lastPct) { lastPct = holder.progress; lastChange = System.currentTimeMillis(); onProgress(holder.progress) }
+                    }
+                    // الضغط وقف 45 ثانية: نلغيه ونرفع الأصل
+                    if (System.currentTimeMillis() - lastChange > 45_000) { try { transformer.cancel() } catch (_: Throwable) {}; finish(false); return }
                     main.postDelayed(this, 300)
                 }
             })
-        } catch (_: Throwable) { onDone(false) }
+        } catch (_: Throwable) { finish(false) }
     }
 }

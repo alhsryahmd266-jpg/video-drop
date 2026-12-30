@@ -10,23 +10,20 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import app.videodrop.Store.compress
+import app.videodrop.Store.draft
+import app.videodrop.Store.lastLink
+import app.videodrop.Store.lastStatus
 import android.provider.OpenableColumns
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
-import android.view.WindowManager
 import android.widget.*
-import org.json.JSONArray
-import org.json.JSONObject
-import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 
 class MainActivity : Activity() {
-    private val prefs by lazy { getSharedPreferences("video_drop", Context.MODE_PRIVATE) }
-
     private lateinit var accountBox: LinearLayout
     private lateinit var fileLabel: TextView
     private lateinit var pickBtn: Button
@@ -40,86 +37,80 @@ class MainActivity : Activity() {
     private var uri: Uri? = null
     private var name = "file.bin"
     private var mime = "application/octet-stream"
-    private var busy = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildUi()
         showAccounts()
+        if (Upload.busy.not() && lastStatus.startsWith("برفع")) lastStatus = "الرفع اللي فات اتقطع. اضغط ارفع تاني."
         incoming(intent)
-        if (android.os.Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 5)
+        if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 2)
     }
 
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); incoming(intent) }
+    override fun onResume() { super.onResume(); Upload.listener = { render() }; render() }
+    override fun onPause() { Upload.listener = null; super.onPause() }
+
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); incoming(intent) }
 
     private fun incoming(i: Intent?) {
-        if (busy || i?.action != Intent.ACTION_SEND) return
+        if (i?.action != Intent.ACTION_SEND || (i.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
         @Suppress("DEPRECATION")
         val u = i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) ?: return
+        if (!Upload.busy) { lastLink = ""; lastStatus = "" }
         picked(u)
     }
 
     // ---------- الحسابات ----------
-    private fun accounts(): JSONArray = try { JSONArray(prefs.getString("accounts", "[]")) } catch (_: Throwable) { JSONArray() }
-    private fun selected(): Int = prefs.getInt("sel", 0).coerceIn(0, maxOf(0, accounts().length() - 1))
-    private fun current(): JSONObject? = accounts().optJSONObject(selected())
-
     private fun showAccounts() {
         accountBox.removeAllViews()
-        val list = accounts()
+        val list = Store.accounts(this)
         if (list.length() == 0) accountBox.addView(text("مفيش حساب لسه. اضغط «إضافة حساب» والصق التوكن.", 14f, MUTED))
         for (i in 0 until list.length()) {
             val a = list.getJSONObject(i)
-            val on = i == selected()
-            accountBox.addView(text((if (on) "●  " else "○  ") + a.getString("repo") + if (a.optBoolean("private")) "  🔒" else "",
-                15f, if (on) ACCENT else TEXT).apply {
+            val on = i == Store.selected(this)
+            accountBox.addView(text((if (on) "●  " else "○  ") + Store.label(a), 16f, if (on) ACCENT else TEXT).apply {
                 setPadding(dp(6), dp(10), dp(6), dp(10))
-                setOnClickListener { if (!busy) { prefs.edit().putInt("sel", i).apply(); showAccounts() } }
-                setOnLongClickListener { if (!busy) confirmRemove(i); true }
+                setOnClickListener { Store.select(this@MainActivity, i); showAccounts() }
+                setOnLongClickListener { confirmRemove(i); true }
             })
         }
     }
 
     private fun confirmRemove(i: Int) {
         AlertDialog.Builder(this).setMessage("تمسح الحساب ده من التطبيق؟")
-            .setPositiveButton("امسح") { _, _ ->
-                val a = accounts(); a.remove(i)
-                prefs.edit().putString("accounts", a.toString()).putInt("sel", 0).commit(); showAccounts()
-            }.setNegativeButton("إلغاء", null).show()
+            .setPositiveButton("امسح") { _, _ -> Store.remove(this, i); showAccounts() }
+            .setNegativeButton("إلغاء", null).show()
     }
 
     private fun addAccount() {
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0); layoutDirection = View.LAYOUT_DIRECTION_RTL }
-        val token = EditText(this).apply { hint = "الصق توكن GitHub"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD; setText(prefs.getString("draft_token", "")) }
-        val repo = EditText(this).apply { hint = "اسم المستودع"; setText("video-drop") }
-        val priv = Switch(this).apply { text = "مستودع خاص (الرابط مش هيفتح غير بالتوكن)" }
-        box.addView(token); box.addView(repo); box.addView(priv)
-        AlertDialog.Builder(this).setTitle("إضافة حساب").setView(box)
-            .setPositiveButton("إضافة") { _, _ ->
-                val t = token.text.toString().trim(); val r = repo.text.toString().trim().ifEmpty { "video-drop" }
-                if (t.isEmpty()) { toast("الصق التوكن"); return@setPositiveButton }
-                status.text = "بتأكد من الحساب…"
-                prefs.edit().putString("draft_token", t).commit()
-                Thread {
-                    try {
-                        val owner = GitHub.login(t)
-                        GitHub.ensureRepo(t, owner, r, priv.isChecked)
-                        runOnUiThread {
-                            val a = accounts()
-                            a.put(JSONObject().put("token", t).put("repo", "$owner/$r").put("private", priv.isChecked))
-                            prefs.edit().putString("accounts", a.toString()).putInt("sel", a.length() - 1).commit()
-                            showAccounts(); status.text = "تم ربط $owner ✅"
-                        }
-                    } catch (e: Throwable) { runOnUiThread { status.text = "فشل: ${e.message}" } }
-                }.start()
-            }.setNegativeButton("إلغاء", null).show()
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0) }
+        val token = EditText(this).apply { hint = "الصق توكن GitHub"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD; setText(draft) }
+        box.addView(token)
+        AlertDialog.Builder(this).setTitle("حساب جديد").setView(box)
+            .setPositiveButton("حفظ") { _, _ -> verify(token.text.toString().replace("\\s".toRegex(), "")) }
+            .setNegativeButton("إلغاء", null).show()
     }
 
-    // ---------- الفيديو ----------
+    private fun verify(t: String) {
+        if (t.isEmpty()) { toast("الصق التوكن"); return }
+        draft = t
+        status.text = "بتأكد من التوكن…"
+        val app = applicationContext
+        Thread {
+            try {
+                val login = GitHub.login(t)
+                Store.add(app, t, login)
+                Upload.main.post { showAccounts(); status.text = "تم حفظ حساب $login ✅" }
+            } catch (e: Throwable) { Upload.main.post { status.text = "فشل: ${e.message}" } }
+        }.start()
+    }
+
+    // ---------- الملف ----------
     private fun picked(u: Uri) {
         uri = u
         mime = contentResolver.getType(u) ?: "application/octet-stream"
         name = u.lastPathSegment?.substringAfterLast('/') ?: "file.bin"
+        if (u.scheme == "file") mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "")) ?: mime
         var size = 0L
         try {
             contentResolver.query(u, null, null, null, null)?.use { c ->
@@ -130,10 +121,6 @@ class MainActivity : Activity() {
             }
         } catch (_: Throwable) {}
         fileLabel.text = "📄 $name\n${mb(size)}"
-        resultCard.visibility = View.GONE; status.text = ""; bar.progress = 0
-        UploadState.text = ""; UploadState.link = ""
-        prefs.edit().remove("last_status").remove("last_link").apply()
-        uploadBtn.isEnabled = true; uploadBtn.alpha = 1f
     }
 
     @Suppress("DEPRECATION")
@@ -142,36 +129,35 @@ class MainActivity : Activity() {
         if (requestCode == 1 && resultCode == RESULT_OK) data?.data?.let { picked(it) }
     }
 
-    private fun setBusy(b: Boolean) {
-        busy = b
-        uploadBtn.isEnabled = !b && uri != null; uploadBtn.alpha = if (uploadBtn.isEnabled) 1f else 0.4f
-        pickBtn.isEnabled = !b; fast.isEnabled = !b
-        bar.visibility = if (b) View.VISIBLE else View.GONE
+    private fun pick() {
+        @Suppress("DEPRECATION")
+        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE), 1)
     }
-
-    /** يعرض حالة الخدمة (أو آخر نتيجة محفوظة). */
-    private fun render() {
-        val st = UploadState
-        setBusy(st.busy)
-        val text = st.text.ifEmpty { prefs.getString("last_status", "") ?: "" }
-        val link = if (st.busy) "" else st.link.ifEmpty { if (st.text.isEmpty()) prefs.getString("last_link", "") ?: "" else "" }
-        status.text = text; bar.progress = st.percent
-        if (link.isNotEmpty()) { linkText.text = link; resultCard.visibility = View.VISIBLE } else resultCard.visibility = View.GONE
-    }
-
-    override fun onResume() { super.onResume(); UploadState.listener = { render() }; render() }
-    override fun onPause() { UploadState.listener = null; super.onPause() }
 
     private fun start() {
-        val u = uri ?: return
-        val acc = current() ?: run { addAccount(); return }
+        if (Upload.busy) { toast("فيه رفع شغال دلوقتي"); return }
+        val u = uri ?: run { toast("اختار ملف الأول"); pick(); return }
+        val acc = Store.current(this) ?: run { addAccount(); return }
         val i = Intent(this, UploadService::class.java).setData(u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            .putExtra("token", acc.getString("token")).putExtra("repo", acc.getString("repo"))
-            .putExtra("name", name).putExtra("mime", mime).putExtra("compress", fast.isChecked)
+            .putExtra("token", acc.getString("token")).putExtra("mime", mime).putExtra("name", name).putExtra("compress", fast.isChecked)
         try {
+            Upload.busy = true; lastLink = ""; lastStatus = "بجهّز…"; Upload.pct = 0
             startForegroundService(i)
-            setBusy(true); resultCard.visibility = View.GONE; status.text = "بدأ الرفع… تقدر تخرج من التطبيق"
-        } catch (e: Throwable) { status.text = "فشل بدء الرفع: ${e.message}" }
+        } catch (e: Throwable) { Upload.busy = false; lastStatus = "فشل: ${e.message}" }
+        render()
+    }
+
+    /** يعرض حالة الرفع (حتى لو قفلت التطبيق ورجعت). */
+    private fun render() {
+        status.text = lastStatus
+        bar.visibility = if (Upload.busy) View.VISIBLE else View.GONE
+        bar.progress = Upload.pct
+        val link = lastLink
+        if (!Upload.busy && link.isNotEmpty()) {
+            val fresh = resultCard.visibility != View.VISIBLE || linkText.text.toString() != link
+            linkText.text = link; resultCard.visibility = View.VISIBLE
+            if (fresh && hasWindowFocus()) copyLink()
+        } else resultCard.visibility = View.GONE
     }
 
     private fun copyLink() {
@@ -219,20 +205,16 @@ class MainActivity : Activity() {
 
         accountBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(card(text("الحساب", 13f, MUTED), accountBox,
-            spaced(button("➕ إضافة حساب", intArrayOf(0xFF26304F.toInt(), 0xFF26304F.toInt()), TEXT) { if (!busy) addAccount() }),
+            spaced(button("➕ إضافة حساب", intArrayOf(0xFF26304F.toInt(), 0xFF26304F.toInt()), TEXT) { addAccount() }),
             text("اضغط مطوّلاً على حساب لمسحه.", 12f, MUTED)))
 
         fileLabel = text("مفيش ملف مختار", 15f, TEXT)
-        pickBtn = button("📂 اختيار ملف", intArrayOf(0xFF26304F.toInt(), 0xFF26304F.toInt()), TEXT) {
-            @Suppress("DEPRECATION")
-            startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE), 1)
-        }
-        fast = Switch(this).apply { text = "ضغط الفيديو قبل الرفع (اختياري)"; textSize = 15f; setTextColor(TEXT); isChecked = prefs.getBoolean("compress2", false)
-            setOnCheckedChangeListener { _, c -> prefs.edit().putBoolean("compress2", c).apply() } }
+        pickBtn = button("📂 اختيار ملف", intArrayOf(0xFF26304F.toInt(), 0xFF26304F.toInt()), TEXT) { pick() }
+        fast = Switch(this).apply { text = "ضغط الفيديو قبل الرفع (اختياري)"; textSize = 15f; setTextColor(TEXT); isChecked = compress
+            setOnCheckedChangeListener { _, c -> compress = c } }
         root.addView(card(fileLabel, spaced(pickBtn), spaced(fast)))
 
         uploadBtn = button("⬆ ارفع", intArrayOf(0xFF4DE1C1.toInt(), 0xFF3BC8F5.toInt()), 0xFF06121A.toInt()) { start() }
-        uploadBtn.isEnabled = false; uploadBtn.alpha = 0.4f
         uploadBtn.layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(18) }
         root.addView(uploadBtn)
 
