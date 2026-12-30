@@ -8,7 +8,11 @@ import org.json.JSONObject
 object Store {
     private fun p(c: Context) = c.getSharedPreferences("video_drop", Context.MODE_PRIVATE)
 
-    fun accounts(c: Context): JSONArray = try { JSONArray(p(c).getString("accounts", "[]")) } catch (_: Throwable) { JSONArray() }
+    fun accounts(c: Context): JSONArray = try {
+        JSONArray(p(c).getString("accounts", "[]")).also { a ->
+            for (i in 0 until a.length()) a.getJSONObject(i).let { if (it.optString("login").isEmpty()) it.put("login", it.optString("repo").substringBefore('/')) }
+        }
+    } catch (_: Throwable) { JSONArray() }
     fun selected(c: Context) = p(c).getInt("sel", 0).coerceIn(0, maxOf(0, accounts(c).length() - 1))
     fun current(c: Context): JSONObject? = accounts(c).optJSONObject(selected(c))
     /** يدعم الحسابات المحفوظة من النسخ القديمة (كانت تخزن "repo"). */
