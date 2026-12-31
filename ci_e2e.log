@@ -1,0 +1,67 @@
+Performing Streamed Install
+Success
+Performing Streamed Install
+Success
+android 12
+== step1_addAccountThroughButtons
+
+app.videodrop.E2ETest:.
+
+Time: 8.146
+
+OK (1 test)
+== step2_persistedAndUploads38MB
+
+app.videodrop.E2ETest:.
+
+Time: 23.971
+
+OK (1 test)
+== step3_videoWithCompression
+
+app.videodrop.E2ETest:
+Error in step3_videoWithCompression(app.videodrop.E2ETest):
+java.lang.AssertionError: فشل: Failed to connect to api.github.com/127.0.0.2:443
+	at org.junit.Assert.fail(Assert.java:89)
+	at org.junit.Assert.assertTrue(Assert.java:42)
+	at app.videodrop.E2ETest.upload(E2ETest.kt:96)
+	at app.videodrop.E2ETest.step3_videoWithCompression(E2ETest.kt:60)
+
+
+Time: 31.029
+There was 1 failure:
+1) step3_videoWithCompression(app.videodrop.E2ETest)
+java.lang.AssertionError: فشل: Failed to connect to api.github.com/127.0.0.2:443
+	at org.junit.Assert.fail(Assert.java:89)
+	at org.junit.Assert.assertTrue(Assert.java:42)
+	at app.videodrop.E2ETest.upload(E2ETest.kt:96)
+	at app.videodrop.E2ETest.step3_videoWithCompression(E2ETest.kt:60)
+
+FAILURES!!!
+Tests run: 1,  Failures: 1
+== step4_stopButtonStopsUpload
+
+app.videodrop.E2ETest:
+Error in step4_stopButtonStopsUpload(app.videodrop.E2ETest):
+java.lang.AssertionError: timeout: upload started / فشل: Failed to connect to api.github.com/127.0.0.2:443
+	at org.junit.Assert.fail(Assert.java:89)
+	at app.videodrop.E2ETest.waitUntil(E2ETest.kt:33)
+	at app.videodrop.E2ETest.step4_stopButtonStopsUpload(E2ETest.kt:72)
+
+
+Time: 121.103
+There was 1 failure:
+1) step4_stopButtonStopsUpload(app.videodrop.E2ETest)
+java.lang.AssertionError: timeout: upload started / فشل: Failed to connect to api.github.com/127.0.0.2:443
+	at org.junit.Assert.fail(Assert.java:89)
+	at app.videodrop.E2ETest.waitUntil(E2ETest.kt:33)
+	at app.videodrop.E2ETest.step4_stopButtonStopsUpload(E2ETest.kt:72)
+
+FAILURES!!!
+Tests run: 1,  Failures: 1
+== logcat
+--------- beginning of main
+12-31 00:52:40.386  1676  1772 I E2E     : account saved: alhsryahmd266-jpg
+12-31 00:52:59.924  2273  2290 I E2E     : big.bin 39845888 bytes -> تم الرفع ✅  (38.0 MB) in 18s compressed=false
+12-31 00:53:03.278  2273  2290 I E2E     : downloaded back 39845888 bytes
+12-31 00:53:36.593  2371  2386 I E2E     : test.mp4 19578783 bytes -> فشل: Failed to connect to api.github.com/127.0.0.2:443 in 31s compressed=true
