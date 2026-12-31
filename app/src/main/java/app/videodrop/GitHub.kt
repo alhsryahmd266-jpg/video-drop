@@ -85,6 +85,10 @@ object GitHub {
                onProgress: (Long) -> Unit): String {
         val c = open("$url?name=${URLEncoder.encode(name, "UTF-8")}", token, "POST")
         active = c
+        // رفع كبير بياخد وقت. مهلة 3 دقايق كانت بتقطع أي ملف فوق ~380 ميجا
+        // (اتأكدنا من السجل: 38 ميجا في 18 ثانية = 2.2 ميجا/ث، يعني 400 ميجا = 3 دقايق بالظبط).
+        c.connectTimeout = 60_000
+        c.readTimeout = 60 * 60_000
         c.doOutput = true
         c.setRequestProperty("Content-Type", mime)
         c.setFixedLengthStreamingMode(size)
