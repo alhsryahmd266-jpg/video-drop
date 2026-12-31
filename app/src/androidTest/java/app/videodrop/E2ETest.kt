@@ -60,6 +60,27 @@ class E2ETest {
         upload(f, true)
     }
 
+    @Test fun step4_stopButtonStopsUpload() {
+        val f = File(ctx.filesDir, "huge.bin")
+        java.io.RandomAccessFile(f, "rw").use { it.setLength(400L * 1024 * 1024) }
+        StrictMode.setVmPolicy(StrictMode.VmPolicy.Builder().build())
+        ctx.compress = false; ctx.lastLink = ""; ctx.lastStatus = ""
+        val share = Intent(ctx, MainActivity::class.java).setAction(Intent.ACTION_SEND).setType("*/*")
+            .putExtra(Intent.EXTRA_STREAM, Uri.fromFile(f))
+        ActivityScenario.launch<MainActivity>(share).use {
+            onView(withText("⬆ ارفع")).perform(scrollTo(), click())
+            waitUntil(120, "upload started") { Upload.pct > 0 && ctx.lastStatus.startsWith("برفع") }
+            onView(withText("⏹ إيقاف")).perform(scrollTo(), click())
+            waitUntil(60, "stopped") { !Upload.busy }
+        }
+        Log.i("E2E", "stop button -> ${ctx.lastStatus}")
+        assertTrue(ctx.lastStatus, ctx.lastStatus.startsWith("اتوقف"))
+        Thread.sleep(8000)
+        assertFalse("restarted by itself", Upload.busy)
+        assertEquals("", ctx.lastLink)
+        f.delete()
+    }
+
     private fun upload(f: File, withCompression: Boolean) {
         StrictMode.setVmPolicy(StrictMode.VmPolicy.Builder().build())
         ctx.compress = withCompression

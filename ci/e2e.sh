@@ -9,7 +9,7 @@ echo "android $(adb shell getprop ro.build.version.release)" | tee -a $LOG
 if [ -z "${TEST_TOKEN:-}" ]; then echo "SKIP: no TEST_TOKEN" | tee -a $LOG; exit 0; fi
 adb logcat -c
 fail=0
-for t in step1_addAccountThroughButtons step2_persistedAndUploads38MB step3_videoWithCompression; do
+for t in step1_addAccountThroughButtons step2_persistedAndUploads38MB step3_videoWithCompression step4_stopButtonStopsUpload; do
   echo "== $t" | tee -a $LOG
   adb shell am force-stop app.videodrop
   out=$(adb shell am instrument -w -e token "$TEST_TOKEN" -e class app.videodrop.E2ETest#$t app.videodrop.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | redact)

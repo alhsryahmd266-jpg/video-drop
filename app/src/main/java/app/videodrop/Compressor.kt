@@ -21,6 +21,7 @@ import java.io.File
 
 /** ضغط الفيديو على الهاتف (H.264) قبل الرفع. لازم يتنده من الـ main thread. */
 object Compressor {
+    @Volatile var cancel: (() -> Unit)? = null
     fun compress(ctx: Context, uri: Uri, out: File, onProgress: (Int) -> Unit, onDone: (Boolean) -> Unit) {
         var w = 0; var h = 0
         try {
@@ -54,6 +55,7 @@ object Compressor {
                 .setEffects(Effects(emptyList(), listOf(Presentation.createForHeight(target))))
                 .build()
             transformer.start(item, out.absolutePath)
+            cancel = { if (!finished) { try { transformer.cancel() } catch (_: Throwable) {}; finish(false) } }
             val holder = ProgressHolder()
             main.post(object : Runnable {
                 override fun run() {

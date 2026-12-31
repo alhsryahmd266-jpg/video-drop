@@ -8,6 +8,16 @@ import java.net.URLEncoder
 
 /** كل الاتصال بـ GitHub. التوكن يُرسل إلى خوادم GitHub فقط. */
 object GitHub {
+    /** اتصال الرفع الحالي، عشان زر الإيقاف يقطعه. */
+    @Volatile var active: HttpURLConnection? = null
+
+    fun uploadedUrl(token: String, repo: String, releaseId: Long, size: Long): String? = try {
+        val (code, t) = read(open("https://api.github.com/repos/$repo/releases/$releaseId/assets", token))
+        val a = if (code == 200) org.json.JSONArray(t) else org.json.JSONArray()
+        (0 until a.length()).map { a.getJSONObject(it) }
+            .firstOrNull { it.getString("state") == "uploaded" && it.getLong("size") == size }?.getString("browser_download_url")
+    } catch (_: Throwable) { null }
+
     private fun open(url: String, token: String, method: String = "GET"): HttpURLConnection =
         (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = method
@@ -74,6 +84,7 @@ object GitHub {
     fun upload(token: String, url: String, name: String, mime: String, input: InputStream, size: Long,
                onProgress: (Long) -> Unit): String {
         val c = open("$url?name=${URLEncoder.encode(name, "UTF-8")}", token, "POST")
+        active = c
         c.doOutput = true
         c.setRequestProperty("Content-Type", mime)
         c.setFixedLengthStreamingMode(size)

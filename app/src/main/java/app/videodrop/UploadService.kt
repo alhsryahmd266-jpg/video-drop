@@ -27,6 +27,7 @@ object Upload {
     @Volatile var busy = false
     @Volatile var pct = 0
     @Volatile var compressed = false
+    @Volatile var cancel = false
     var listener: (() -> Unit)? = null
     val main = Handler(Looper.getMainLooper())
     fun changed() { main.post { listener?.invoke() } }
@@ -39,6 +40,8 @@ class UploadService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == "stop") { stopUpload(); return START_NOT_STICKY }
+        Upload.cancel = false
         val uri = intent?.data
         val token = intent?.getStringExtra("token")
         startNotification("بجهّز…", 0)
@@ -51,10 +54,19 @@ class UploadService : Service() {
         if (intent.getBooleanExtra("compress", false) && mime.startsWith("video/")) {
             progress(0, "بضغط الفيديو…")
             Compressor.compress(this, uri, tmp, { p -> progress(p, "بضغط الفيديو… $p%") }) { ok ->
-                upload(token, uri, name, mime, if (ok && tmp.length() > 0) tmp else null)
+                if (Upload.cancel) { tmp.delete(); done("اتوقف الرفع ⏹", "") }
+                else upload(token, uri, name, mime, if (ok && tmp.length() > 0) tmp else null)
             }
         } else upload(token, uri, name, mime, null)
         return START_NOT_STICKY
+    }
+
+    private fun stopUpload() {
+        if (!Upload.busy) { stopSelf(); return }
+        Upload.cancel = true
+        lastStatus = "بيوقف…"; Upload.changed()
+        Compressor.cancel?.invoke()
+        Thread { try { GitHub.active?.disconnect() } catch (_: Throwable) {} }.start()
     }
 
     private fun upload(token: String, uri: Uri, name: String, mime: String, compressed: File?) {
@@ -86,7 +98,7 @@ class UploadService : Service() {
                 link = send(token, file, fileName, type, total)
                 result = "تم الرفع ✅  (${mb(total)})"
             } catch (e: Throwable) {
-                result = "فشل: " + (e.message ?: e.javaClass.simpleName)
+                result = if (Upload.cancel) "اتوقف الرفع ⏹" else "فشل: " + (e.message ?: e.javaClass.simpleName)
             } finally {
                 compressed?.delete(); copy?.delete()
             }
@@ -101,6 +113,7 @@ class UploadService : Service() {
         val repo = "$owner/${GitHub.REPO}"
         var lastError: Throwable? = null
         for (attempt in 1..3) {
+            if (Upload.cancel) throw RuntimeException("cancelled")
             var release: GitHub.Release? = null
             try {
                 val tag = "clip-" + SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(Date())
@@ -109,6 +122,7 @@ class UploadService : Service() {
                 val t0 = System.currentTimeMillis(); var last = 0L
                 return file.inputStream().use { input ->
                     GitHub.upload(token, rel.uploadUrl, name, mime, input, size) { sent ->
+                        if (Upload.cancel) throw RuntimeException("cancelled")
                         val now = System.currentTimeMillis()
                         if (now - last > 400 || sent == size) {
                             last = now
@@ -119,7 +133,10 @@ class UploadService : Service() {
                     }
                 }
             } catch (e: Throwable) {
+                // لو الاتصال قطع بعد ما الملف وصل كامل: ناخد رابطه بدل ما نعيد الرفع
+                if (!Upload.cancel) release?.let { r -> GitHub.uploadedUrl(token, repo, r.id, size)?.let { return it } }
                 release?.let { GitHub.deleteRelease(token, repo, it.id, it.tag) }
+                if (Upload.cancel) throw RuntimeException("cancelled")
                 lastError = e
                 if (e !is IOException || attempt == 3) break
                 progress(0, "النت قطع، بحاول تاني (${attempt + 1}/3)…")
@@ -158,7 +175,11 @@ class UploadService : Service() {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val b = Notification.Builder(this, "upload").setContentTitle("ارفع أي ملف").setContentText(text)
             .setSmallIcon(android.R.drawable.stat_sys_upload).setContentIntent(open).setOnlyAlertOnce(true).setOngoing(ongoing)
-        if (ongoing) b.setProgress(100, p, false)
+        if (ongoing) {
+            b.setProgress(100, p, false)
+            val stop = PendingIntent.getService(this, 1, Intent(this, UploadService::class.java).setAction("stop"), PendingIntent.FLAG_IMMUTABLE)
+            b.addAction(Notification.Action.Builder(null, "إيقاف", stop).build())
+        }
         return b.build()
     }
 

@@ -28,6 +28,7 @@ class MainActivity : Activity() {
     private lateinit var fileLabel: TextView
     private lateinit var pickBtn: Button
     private lateinit var uploadBtn: Button
+    private lateinit var stopBtn: Button
     private lateinit var fast: Switch
     private lateinit var bar: ProgressBar
     private lateinit var status: TextView
@@ -152,6 +153,7 @@ class MainActivity : Activity() {
         status.text = lastStatus
         bar.visibility = if (Upload.busy) View.VISIBLE else View.GONE
         bar.progress = Upload.pct
+        stopBtn.visibility = if (Upload.busy) View.VISIBLE else View.GONE
         val link = lastLink
         if (!Upload.busy && link.isNotEmpty()) {
             val fresh = resultCard.visibility != View.VISIBLE || linkText.text.toString() != link
@@ -217,6 +219,11 @@ class MainActivity : Activity() {
         uploadBtn = button("⬆ ارفع", intArrayOf(0xFF4DE1C1.toInt(), 0xFF3BC8F5.toInt()), 0xFF06121A.toInt()) { start() }
         uploadBtn.layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(18) }
         root.addView(uploadBtn)
+        stopBtn = button("⏹ إيقاف", intArrayOf(0xFFE5484D.toInt(), 0xFFE5484D.toInt()), Color.WHITE) {
+            startService(Intent(this, UploadService::class.java).setAction("stop"))
+        }
+        stopBtn.visibility = View.GONE
+        root.addView(spaced(stopBtn))
 
         bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100; visibility = View.GONE }
         root.addView(spaced(bar))
